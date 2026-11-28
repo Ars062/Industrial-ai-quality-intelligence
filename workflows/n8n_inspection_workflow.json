@@ -1,0 +1,539 @@
+{
+  "name": "Industrial AI Inspection and RFQ Demo",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000001",
+      "name": "Vision Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 160]
+    },
+    {
+      "parameters": {
+        "filePath": "={{ ($env.INDUSTRIAL_AI_PROJECT_ROOT || '.') + '/data/mvtec/metal_nut/test/bent/000.png' }}",
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000002",
+      "name": "Read Sample Image",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [460, 160]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.INDUSTRIAL_AI_API_URL || 'http://host.docker.internal:8000') + '/vision/predict' }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000003",
+      "name": "Call Vision API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 160],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item) => ({ json: { workflow: 'vision', result: item.json } }));"
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000004",
+      "name": "Format Vision Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 160]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "industrial-ai/vision",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000009",
+      "name": "Vision Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, -160],
+      "webhookId": "industrial-ai-vision-webhook"
+    },
+    {
+      "parameters": {
+        "filePath": "={{ $json.body.imagePath || $json.query.imagePath || $json.imagePath }}",
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000010",
+      "name": "Read Webhook Image",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [460, -160]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.INDUSTRIAL_AI_API_URL || 'http://host.docker.internal:8000') + '/vision/predict' }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000011",
+      "name": "Call Webhook Vision API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, -160],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item) => ({ json: { workflow: 'vision', ok: true, result: item.json } }));"
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000012",
+      "name": "Format Webhook Vision Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, -160]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000013",
+      "name": "Respond Webhook Vision Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1120, -160]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item) => ({ json: { workflow: 'vision', error: item.json } }));"
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000014",
+      "name": "Format Vision Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 80]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item) => ({ json: { workflow: 'vision', ok: false, error: item.json?.error || item.json } }));"
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000015",
+      "name": "Format Webhook Vision Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, -340]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": { "responseCode": 502 }
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000016",
+      "name": "Respond Webhook Vision Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1120, -340]
+    },
+    {
+      "parameters": {},
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000005",
+      "name": "RFQ Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 420]
+    },
+    {
+      "parameters": {
+        "filePath": "={{ ($env.INDUSTRIAL_AI_PROJECT_ROOT || '.') + '/tests/fixtures/rfq_sample.pdf' }}",
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000006",
+      "name": "Read Sample RFQ",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [460, 420]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.INDUSTRIAL_AI_API_URL || 'http://host.docker.internal:8000') + '/rfq/parse' }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000007",
+      "name": "Call RFQ API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 420],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item) => ({ json: { workflow: 'rfq', result: item.json } }));"
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000008",
+      "name": "Format RFQ Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 420]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "industrial-ai/rfq",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000017",
+      "name": "RFQ Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 700],
+      "webhookId": "industrial-ai-rfq-webhook"
+    },
+    {
+      "parameters": {
+        "filePath": "={{ $json.body.rfqPath || $json.query.rfqPath || $json.rfqPath }}",
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000018",
+      "name": "Read Webhook RFQ",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [460, 700]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.INDUSTRIAL_AI_API_URL || 'http://host.docker.internal:8000') + '/rfq/parse' }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000019",
+      "name": "Call Webhook RFQ API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 700],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item) => ({ json: { workflow: 'rfq', ok: true, result: item.json } }));"
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000020",
+      "name": "Format Webhook RFQ Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 700]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000021",
+      "name": "Respond Webhook RFQ Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1120, 700]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item) => ({ json: { workflow: 'rfq', error: item.json } }));"
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000022",
+      "name": "Format RFQ Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 560]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item) => ({ json: { workflow: 'rfq', ok: false, error: item.json?.error || item.json } }));"
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000023",
+      "name": "Format Webhook RFQ Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 880]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": { "responseCode": 502 }
+      },
+      "id": "2f1a6a19-0f9d-4a30-9f2f-000000000024",
+      "name": "Respond Webhook RFQ Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1120, 880]
+    }
+  ],
+  "connections": {
+    "Vision Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read Sample Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Sample Image": {
+      "main": [
+        [
+          {
+            "node": "Call Vision API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Vision API": {
+      "main": [
+        [
+          {
+            "node": "Format Vision Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Vision Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vision Webhook": {
+      "main": [
+        [
+          {
+            "node": "Read Webhook Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Webhook Image": {
+      "main": [
+        [
+          {
+            "node": "Call Webhook Vision API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Webhook Vision API": {
+      "main": [
+        [
+          {
+            "node": "Format Webhook Vision Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Webhook Vision Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Webhook Vision Result": {
+      "main": [
+        [
+          {
+            "node": "Respond Webhook Vision Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Webhook Vision Error": {
+      "main": [
+        [
+          {
+            "node": "Respond Webhook Vision Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RFQ Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read Sample RFQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Sample RFQ": {
+      "main": [
+        [
+          {
+            "node": "Call RFQ API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call RFQ API": {
+      "main": [
+        [
+          {
+            "node": "Format RFQ Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format RFQ Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RFQ Webhook": {
+      "main": [
+        [
+          {
+            "node": "Read Webhook RFQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Webhook RFQ": {
+      "main": [
+        [
+          {
+            "node": "Call Webhook RFQ API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Webhook RFQ API": {
+      "main": [
+        [
+          {
+            "node": "Format Webhook RFQ Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Webhook RFQ Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Webhook RFQ Result": {
+      "main": [
+        [
+          {
+            "node": "Respond Webhook RFQ Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Webhook RFQ Error": {
+      "main": [
+        [
+          {
+            "node": "Respond Webhook RFQ Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {},
+  "versionId": "9b6d9c6e-4b5f-4c3a-8b21-000000000001",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "industrial-ai-prototype"
+  },
+  "tags": []
+}

@@ -1,0 +1,36 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      INDUSTRIAL_AI_DB_PATH: results/ci.db
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Create placeholder checkpoint for unit tests
+        run: |
+          mkdir -p models/patchcore
+          printf 'unit-test-placeholder' > models/patchcore/patchcore_metal_nut.ckpt
+
+      - name: Run unit tests
+        run: python -B -m unittest discover -s tests -v
