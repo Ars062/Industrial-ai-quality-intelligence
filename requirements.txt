@@ -34,3 +34,8 @@ pymupdf==2.2
 
 # Dashboard
 streamlit==1.67.0
+
+# CAD Intelligence / Dimensional Validation (OCP only)
+cadquery-ocp==7.9.3.1.1
+cadquery-ocp-proxy==7.9.3.1.1
+vtk==9.6.2

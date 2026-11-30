@@ -22,6 +22,7 @@ streamlit run src/dashboard/app.py
 
 ```bash
 curl -s http://127.0.0.1:8000/health
+curl -F "file=@tests/fixtures/sample_box.step" http://127.0.0.1:8000/cad/analyze
 PYTHONDONTWRITEBYTECODE=1 python -B -m unittest discover -s tests -v
 PYTHONDONTWRITEBYTECODE=1 python -B scripts/smoke_test.py
 ```
@@ -43,6 +44,9 @@ Stop the `uvicorn` and `streamlit` processes with `Ctrl+C` in their terminals. N
 | `400 No extractable text found in PDF` | Scanned/image-only PDF | Use a text PDF or add OCR upstream |
 | `409 RFQ '<id>' already exists` | Duplicate RFQ number | Intended behavior; do not delete the existing row |
 | `413` upload rejected | File over 20 MB | Split or compress the input |
+| `400 CAD analyzer accepts .step or .stp files only` | Non-STEP CAD upload | Export the model as STEP/STP |
+| `400 STEP file could not be parsed` | Corrupt or unsupported STEP file | Re-export from the CAD tool using AP214/AP242 |
+| `400 STEP file contains no solid geometry` | STEP contains only surfaces/wires | Export solid bodies instead of surfaces |
 | Webhook cannot read file | Path visible only to API host | Use a shared path or send the file to the n8n host |
 
 ## Database
@@ -55,11 +59,11 @@ Before changing schema or deleting rows, copy the DB file:
 cp -p results/industrial_ai.db "results/industrial_ai.db.$(date +%Y%m%d%H%M%S).bak"
 ```
 
-`init_db()` is safe to call repeatedly: it creates missing objects, backfills `rfq_registry`, and refuses unexpected table schemas. It does not delete historical rows.
+`init_db()` is safe to call repeatedly: it creates missing objects, including `cad_analyses` at schema version 2, backfills `rfq_registry`, and refuses unexpected table schemas. It does not delete historical rows. The pre-CAD migration backup is `results/backups/industrial_ai.db.20261130T124127Z.pre-cad.bak`.
 
 ## Artifact safety
 
-- Uploads: `results/uploads/{images,rfqs}/`
+- Uploads: `results/uploads/{images,rfqs,cad}/`
 - Inference artifacts: `results/inference/`
 - Evaluation artifacts: `results/patchcore_metal_nut*/`
 

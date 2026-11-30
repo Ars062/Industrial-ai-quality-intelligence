@@ -11,7 +11,7 @@ from src.vision.patchcore_service import PROJECT_ROOT, RESULTS_ROOT
 
 DB_PATH = RESULTS_ROOT / "industrial_ai.db"
 DB_PATH_ENV = "INDUSTRIAL_AI_DB_PATH"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 TABLE_SQL: dict[str, str] = {
     "inspections": """
@@ -47,6 +47,24 @@ CREATE TABLE rfq_registry (
     rfq_id INTEGER NOT NULL REFERENCES rfqs(id)
 )
 """.strip(),
+    "cad_analyses": """
+CREATE TABLE cad_analyses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    source_file TEXT,
+    validation_status TEXT,
+    geometry_valid INTEGER,
+    bbox_x_mm REAL,
+    bbox_y_mm REAL,
+    bbox_z_mm REAL,
+    volume_mm3 REAL,
+    surface_area_mm2 REAL,
+    solid_count INTEGER,
+    face_count INTEGER,
+    edge_count INTEGER,
+    payload TEXT NOT NULL
+)
+""".strip(),
 }
 
 INDEX_SQL: dict[str, str] = {
@@ -61,6 +79,9 @@ CREATE INDEX idx_rfqs_rfq_number ON rfqs(rfq_number)
 """.strip(),
     "idx_rfq_registry_rfq_id": """
 CREATE INDEX idx_rfq_registry_rfq_id ON rfq_registry(rfq_id)
+""".strip(),
+    "idx_cad_analyses_created_at": """
+CREATE INDEX idx_cad_analyses_created_at ON cad_analyses(created_at DESC, id DESC)
 """.strip(),
 }
 
@@ -309,6 +330,37 @@ def insert_rfq(*, source_file: str, record: Mapping[str, Any], db_path: str | Pa
         return int(cursor.lastrowid or 0)
 
 
+def insert_rfq_new_id(*, source_file: str, record: Mapping[str, Any], db_path: str | Path | None = None) -> int:
+    target = init_db(db_path)
+    payload = json.dumps(dict(record), sort_keys=True)
+    rfq_number = record.get("rfq_number")
+    key = _rfq_key(rfq_number)
+    fields = (
+        source_file,
+        rfq_number,
+        record.get("buyer"),
+        record.get("supplier"),
+        record.get("part_number"),
+        record.get("part_name"),
+        record.get("quantity"),
+        record.get("currency"),
+        payload,
+    )
+    with _connection(target) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if key is not None:
+            connection.execute("DELETE FROM rfq_registry WHERE rfq_key = ?", (key,))
+        cursor = connection.execute(
+            """
+            INSERT INTO rfqs
+                (source_file, rfq_number, buyer, supplier, part_number, part_name, quantity, currency, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            fields,
+        )
+        return int(cursor.lastrowid or 0)
+
+
 def list_inspections(*, limit: int = 50, db_path: str | Path | None = None) -> list[dict[str, Any]]:
     target = init_db(db_path)
     with _connection(target) as connection:
@@ -324,6 +376,58 @@ def list_rfqs(*, limit: int = 50, db_path: str | Path | None = None) -> list[dic
     with _connection(target) as connection:
         rows = connection.execute(
             "SELECT * FROM rfqs ORDER BY id DESC LIMIT ?",
+            (max(1, min(int(limit), 500)),),
+        ).fetchall()
+    rows = [dict(row) for row in rows]
+    for row in rows:
+        payload = row.pop("payload", None)
+        row["data"] = json.loads(payload) if payload else {}
+    return rows
+
+
+def insert_cad_analysis(
+    *,
+    source_file: str,
+    result: Mapping[str, Any],
+    db_path: str | Path | None = None,
+) -> int:
+    target = init_db(db_path)
+    measured = result.get("measured_geometry", {})
+    counts = measured.get("counts", {})
+    dimensions = measured.get("bbox_dimensions_mm", {})
+    payload = json.dumps(dict(result), sort_keys=True)
+    fields = (
+        source_file,
+        result.get("dimensional_validation", {}).get("status"),
+        int(bool(measured.get("geometry_valid"))),
+        dimensions.get("x_mm"),
+        dimensions.get("y_mm"),
+        dimensions.get("z_mm"),
+        measured.get("volume_mm3"),
+        measured.get("surface_area_mm2"),
+        counts.get("solids"),
+        counts.get("faces"),
+        counts.get("edges"),
+        payload,
+    )
+    with _connection(target) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO cad_analyses
+                (source_file, validation_status, geometry_valid, bbox_x_mm, bbox_y_mm, bbox_z_mm,
+                 volume_mm3, surface_area_mm2, solid_count, face_count, edge_count, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            fields,
+        )
+        return int(cursor.lastrowid or 0)
+
+
+def list_cad_analyses(*, limit: int = 50, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    target = init_db(db_path)
+    with _connection(target) as connection:
+        rows = connection.execute(
+            "SELECT * FROM cad_analyses ORDER BY id DESC LIMIT ?",
             (max(1, min(int(limit), 500)),),
         ).fetchall()
     rows = [dict(row) for row in rows]

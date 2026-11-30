@@ -1,11 +1,16 @@
 # Industrial AI Prototype
 
-A compact, portfolio-ready industrial AI demo with two workflows:
+A compact, portfolio-ready industrial AI demo with three workflows:
 
 1. **Visual inspection** — Anomalib PatchCore scores manufacturing images and writes anomaly maps/overlays.
 2. **RFQ extraction** — PDF text is extracted with PyMuPDF and converted to strict JSON through Groq or Anthropic.
+3. **CAD Intelligence** — STEP geometry is parsed with OCP/Open CASCADE, measured, and validated against user-supplied nominal dimensions and tolerances.
 
-The FastAPI service persists both workflows in SQLite, a Streamlit dashboard exposes them, and an importable n8n workflow provides both manual triggers and webhook entry points.
+The FastAPI service persists all three workflows in SQLite, a Streamlit dashboard exposes them, and an importable n8n workflow provides both manual triggers and webhook entry points.
+
+## Watch demo
+
+[Watch the end-to-end demo](https://drive.google.com/file/d/1CVGiusdT6vDW1TIZh5rmjzvELrhwlm4t/view?usp=sharing)
 
 ## Repository map
 
@@ -14,6 +19,7 @@ The FastAPI service persists both workflows in SQLite, a Streamlit dashboard exp
 | `src/api/main.py` | FastAPI app and HTTP error mapping |
 | `src/vision/` | PatchCore training, evaluation, and inference service |
 | `src/llm/` | RFQ schema, PDF parsing, and provider adapters |
+| `src/cad/` | STEP geometry parsing and dimensional validation |
 | `src/db/database.py` | SQLite schema, migrations, and duplicate-safe writes |
 | `src/dashboard/app.py` | Streamlit UI |
 | `scripts/smoke_test.py` | End-to-end smoke check |
@@ -21,7 +27,7 @@ The FastAPI service persists both workflows in SQLite, a Streamlit dashboard exp
 | `workflows/n8n_inspection_workflow.json` | Import-ready n8n workflow |
 | `PATCHCORE_REPRODUCIBILITY.md` | Deterministic fit/evaluate instructions |
 
-See also: [ARCHITECTURE.md](ARCHITECTURE.md), [API.md](API.md), [RUNBOOK.md](RUNBOOK.md), and [workflows/README.md](workflows/README.md).
+See also: [ARCHITECTURE.md](ARCHITECTURE.md), [API.md](API.md), [RUNBOOK.md](RUNBOOK.md), [CAD_INTELLIGENCE.md](CAD_INTELLIGENCE.md), and [workflows/README.md](workflows/README.md).
 
 ## Requirements
 
@@ -91,12 +97,14 @@ Open `http://127.0.0.1:8501` and keep the API base URL at `http://127.0.0.1:8000
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/health` | Service status, provider, and DB path |
-| `POST` | `/vision/predict` | Upload image, return score/label/artifacts |
+| `POST` | `/vision/predict` | Upload image, return score, Normal/Defective prediction, and artifacts |
 | `POST` | `/rfq/parse` | Upload PDF, return structured RFQ JSON |
+| `POST` | `/cad/analyze` | Upload STEP/STP, return measured geometry and dimensional validation |
 | `GET` | `/inspections?limit=50` | Recent inspection records |
 | `GET` | `/rfqs?limit=50` | Recent RFQ records |
+| `GET` | `/cad/analyses?limit=50` | Recent CAD analysis records |
 
-Full request/response examples and status-code semantics are in [API.md](API.md).
+Full request/response examples and status-code semantics are in [API.md](API.md). The dashboard displays predictions as `Normal` or `Defective`; the API also returns `pred_label_text` while preserving numeric `pred_label`.
 
 ## n8n workflow
 
@@ -125,9 +133,9 @@ PYTHONDONTWRITEBYTECODE=1 python -B scripts/smoke_test.py
 
 Verified in the development environment:
 
-- **37 unit tests passed**
-- Smoke test passed with `inspection_id=16`, `rfq_id=16`, one unique RFQ (`RFQ-SMOKE-9C602BC7`), duplicate upload rejected with HTTP 409, and all API health checks OK
-- Vision smoke result: `score=0.877231`, `label=1`, `device=cuda`
+- **50 unit tests passed**
+- Smoke test passed with `inspection_id=32`, `rfq_id=20`, one unique RFQ (`RFQ-SMOKE-CAFFF0C4`), duplicate upload rejected with HTTP 409, and all API health checks OK
+- Vision smoke result: `score=0.877231`, `label=1` (`Defective`), `device=cuda`
 
 CI runs the unit tests with a placeholder checkpoint because inference loading is mocked there; the smoke test requires the real checkpoint, dataset, and GPU.
 
@@ -137,7 +145,7 @@ CI runs the unit tests with a placeholder checkpoint because inference loading i
 - PatchCore artifacts are staged and only published after successful generation.
 - On failure, only newly created staged files and empty directories are removed.
 - Original uploads, historical artifacts, datasets, checkpoints, and existing results are never deleted.
-- Duplicate RFQ numbers are rejected case-insensitively with HTTP 409 and no overwrite.
+- Default API duplicate RFQ numbers are rejected case-insensitively with HTTP 409 and no overwrite; the dashboard sends `force_new=true` so repeated PDF uploads create new rows while preserving old ones.
 
 ## Known limitations
 

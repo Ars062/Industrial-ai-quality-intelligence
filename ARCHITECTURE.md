@@ -33,13 +33,29 @@ The RFQ branch is parallel:
 
 ```text
 uploaded PDF -> PyMuPDF text -> strict JSON schema -> Groq/Anthropic adapter
-                                      |
-                                      v
-                               Pydantic validation
-                                      |
-                                      v
-                    SQLite rfqs + rfq_registry (BEGIN IMMEDIATE)
+                                       |
+                                       v
+                                Pydantic validation
+                                       |
+                                       v
+                     SQLite rfqs + rfq_registry (BEGIN IMMEDIATE)
 ```
+
+The CAD branch is independent:
+
+```text
+STEP/STP upload -> FastAPI validation -> OCP STEPControl_Reader
+                              |                    |
+                              v                    v
+                  user nominal/tolerances   measured geometry
+                              |                    |
+                              +---------+----------+
+                                        v
+                          dimensional validation result
+                                        v
+                              SQLite cad_analyses
+```
+
 
 ## Vision lifecycle
 
@@ -69,13 +85,26 @@ Errors are normalized as: invalid input → `ValueError`, missing checkpoint →
 
 Duplicate RFQ numbers are case-insensitive after trimming. A duplicate raises `DuplicateRFQError`, which the API maps to HTTP 409 without overwriting the existing record.
 
+## CAD lifecycle
+
+1. `POST /cad/analyze` validates presence, size (25 MB), and `.step`/`.stp` extension.
+2. `_save_upload()` writes the upload atomically under `results/uploads/cad/`.
+3. OCP `STEPControl_Reader` transfers the STEP shape; unreadable files and files with no solid geometry are rejected.
+4. Bounding-box dimensions, volume, surface area, solid/face/edge counts, and validity are measured from the CAD geometry.
+5. Optional nominal dimensions and tolerances are accepted as user-supplied form fields and compared to the measured bounding box.
+6. The response separates `measured_geometry`, `user_specification`, and `dimensional_validation`.
+7. `insert_cad_analysis()` stores scalar measurements and the full JSON payload in `cad_analyses`.
+
+CAD analysis does not claim physical defect detection, scan processing, or CAD-to-scan comparison.
+
 ## Database
 
-`src/db/database.py` owns a versioned SQLite schema (`PRAGMA user_version = 1`):
+`src/db/database.py` owns a versioned SQLite schema (`PRAGMA user_version = 2`):
 
 - `inspections` — score, label, artifact paths, device
 - `rfqs` — extracted fields plus canonical JSON payload
 - `rfq_registry` — normalized RFQ key → canonical RFQ id
+- `cad_analyses` — measured CAD geometry, validation status, and canonical JSON payload
 
 Migrations are additive and idempotent. They create missing objects, backfill the registry from existing `rfqs`, replace indexes/triggers only when their SQL differs, and refuse unexpected table schemas. Connections are always closed; exceptions roll back.
 
@@ -102,3 +131,5 @@ HTTP nodes use `onError: continueErrorOutput`; webhook paths respond through `Re
 - No credential storage in code, workflow JSON, or documentation.
 - No automatic `.env` loading.
 - No migration that rewrites unrelated historical data.
+- No physical defect detection from STEP geometry alone.
+- No CAD-to-scan comparison or physical scan processing.

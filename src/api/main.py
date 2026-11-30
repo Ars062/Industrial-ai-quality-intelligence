@@ -1,19 +1,30 @@
 from __future__ import annotations
 
+import math
 import os
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from src.cad.geometry import (
+    ALLOWED_CAD_SUFFIXES,
+    MAX_CAD_BYTES as CAD_MAX_BYTES,
+    CADGeometryError,
+    analyze_step,
+)
+from src.cad.validation import validate_dimensions
 from src.db.database import (
     DuplicateRFQError,
     init_db,
+    insert_cad_analysis,
     insert_inspection,
     insert_rfq,
+    insert_rfq_new_id,
+    list_cad_analyses,
     list_inspections,
     list_rfqs,
     resolve_db_path,
@@ -32,7 +43,9 @@ from src.vision.patchcore_service import PROJECT_ROOT, RESULTS_ROOT
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_PDF_BYTES = 20 * 1024 * 1024
+MAX_CAD_BYTES = CAD_MAX_BYTES
 UPLOAD_ROOT = RESULTS_ROOT / "uploads"
+PRED_LABEL_TEXT = {0: "Normal", 1: "Defective"}
 
 
 @asynccontextmanager
@@ -53,6 +66,7 @@ class VisionPrediction(BaseModel):
     image_path: str
     pred_score: float
     pred_label: int
+    pred_label_text: str
     anomaly_map: str
     overlay: str
     device: str
@@ -61,6 +75,12 @@ class VisionPrediction(BaseModel):
 class RFQResponse(BaseModel):
     id: int
     data: RFQExtraction
+
+
+class CADAnalysisResponse(BaseModel):
+    id: int
+    source_file: str
+    result: dict[str, Any]
 
 
 def _save_upload(data: bytes, suffix: str, kind: str) -> Path:
@@ -129,6 +149,7 @@ def vision_predict(file: UploadFile = File(...)) -> VisionPrediction:
         image_path=result.image_path,
         pred_score=result.pred_score,
         pred_label=result.pred_label,
+        pred_label_text=PRED_LABEL_TEXT.get(result.pred_label, "Unknown"),
         anomaly_map=result.anomaly_map,
         overlay=result.overlay,
         device=result.device,
@@ -136,7 +157,7 @@ def vision_predict(file: UploadFile = File(...)) -> VisionPrediction:
 
 
 @app.post("/rfq/parse", response_model=RFQResponse)
-def rfq_parse(file: UploadFile = File(...)) -> RFQResponse:
+def rfq_parse(file: UploadFile = File(...), force_new: bool = Form(False)) -> RFQResponse:
     data = file.file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded PDF is empty.")
@@ -164,7 +185,10 @@ def rfq_parse(file: UploadFile = File(...)) -> RFQResponse:
         raise HTTPException(status_code=502, detail="RFQ parsing failed.") from exc
 
     try:
-        record_id = insert_rfq(source_file=_relative(source), record=record.model_dump())
+        if force_new:
+            record_id = insert_rfq_new_id(source_file=_relative(source), record=record.model_dump())
+        else:
+            record_id = insert_rfq(source_file=_relative(source), record=record.model_dump())
     except DuplicateRFQError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return RFQResponse(id=record_id, data=record)
@@ -178,6 +202,83 @@ def inspections(limit: int = 50) -> list[dict[str, Any]]:
 @app.get("/rfqs")
 def rfqs(limit: int = 50) -> list[dict[str, Any]]:
     return list_rfqs(limit=limit)
+
+
+@app.post("/cad/analyze", response_model=CADAnalysisResponse)
+def cad_analyze(
+    file: UploadFile = File(...),
+    nominal_x_mm: float | None = Form(default=None),
+    nominal_y_mm: float | None = Form(default=None),
+    nominal_z_mm: float | None = Form(default=None),
+    tolerance_x_mm: float | None = Form(default=None),
+    tolerance_y_mm: float | None = Form(default=None),
+    tolerance_z_mm: float | None = Form(default=None),
+) -> CADAnalysisResponse:
+    data = file.file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded CAD file is empty.")
+    if len(data) > MAX_CAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded CAD file exceeds 25 MB.")
+
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in ALLOWED_CAD_SUFFIXES:
+        raise HTTPException(status_code=400, detail="CAD analyzer accepts .step or .stp files only.")
+
+    nominal_values = {
+        "x": nominal_x_mm,
+        "y": nominal_y_mm,
+        "z": nominal_z_mm,
+    }
+    tolerance_values = {
+        "x": tolerance_x_mm,
+        "y": tolerance_y_mm,
+        "z": tolerance_z_mm,
+    }
+    nominal_dimensions = {}
+    tolerances = {}
+    for axis, value in nominal_values.items():
+        if value is None:
+            continue
+        if not math.isfinite(value) or value <= 0:
+            raise HTTPException(status_code=400, detail=f"Nominal dimension {axis} must be a positive finite number.")
+        nominal_dimensions[axis] = value
+    for axis, value in tolerance_values.items():
+        if value is None:
+            continue
+        if not math.isfinite(value) or value < 0:
+            raise HTTPException(status_code=400, detail=f"Tolerance {axis} must be a non-negative finite number.")
+        tolerances[axis] = value
+    for axis in nominal_dimensions:
+        tolerances.setdefault(axis, 0.0)
+
+    source = _save_upload(data, suffix, "cad")
+    try:
+        geometry = analyze_step(source)
+    except CADGeometryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    result = {
+        "source_file": _relative(source),
+        "measured_geometry": geometry,
+        "user_specification": {
+            "nominal_dimensions_mm": nominal_dimensions,
+            "tolerances_mm": tolerances,
+        },
+        "dimensional_validation": validate_dimensions(geometry, nominal_dimensions, tolerances),
+        "limitations": [
+            "STEP geometry alone cannot detect physical manufacturing defects.",
+            "No physical scan processing or CAD-to-scan comparison is included in this phase.",
+        ],
+    }
+    record_id = insert_cad_analysis(source_file=result["source_file"], result=result)
+    return CADAnalysisResponse(id=record_id, source_file=result["source_file"], result=result)
+
+
+@app.get("/cad/analyses")
+def cad_analyses(limit: int = 50) -> list[dict[str, Any]]:
+    return list_cad_analyses(limit=limit)
 
 
 if __name__ == "__main__":

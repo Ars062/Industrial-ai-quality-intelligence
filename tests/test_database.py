@@ -165,6 +165,28 @@ class RFQDuplicateTests(unittest.TestCase):
         self.assertEqual(user_version, database.SCHEMA_VERSION)
         self.assertEqual(foreign_keys_setting, 0)
 
+    def test_force_new_id_preserves_old_rows_and_allows_repeated_numbers(self) -> None:
+        record = rfq_record("RFQ-2049", "original")
+        first_id = database.insert_rfq(source_file="rfq.pdf", record=record, db_path=self.db_path)
+        second_id = database.insert_rfq_new_id(
+            source_file="rfq.pdf",
+            record=rfq_record("  rfq-2049  ", "second"),
+            db_path=self.db_path,
+        )
+        third_id = database.insert_rfq_new_id(
+            source_file="rfq.pdf",
+            record=rfq_record("RFQ-2049", "third"),
+            db_path=self.db_path,
+        )
+
+        rows = database.list_rfqs(limit=500, db_path=self.db_path)
+        self.assertEqual([row["id"] for row in rows], [third_id, second_id, first_id])
+        self.assertEqual([row["data"]["marker"] for row in rows], ["third", "second", "original"])
+
+        with sqlite3.connect(self.db_path) as connection:
+            registry = connection.execute("SELECT rfq_key, rfq_id FROM rfq_registry").fetchall()
+        self.assertEqual(registry, [("RFQ-2049", first_id)])
+
     def test_legacy_duplicates_are_preserved_with_earliest_canonical_id(self) -> None:
         legacy_rows: list[tuple[int, str]] = []
         with sqlite3.connect(self.db_path) as connection:
@@ -291,6 +313,24 @@ class RFQDuplicateAPITests(unittest.TestCase):
         detail = response.json()["detail"]
         self.assertIn("RFQ-DUP-TEST", detail)
         self.assertIn("42", detail)
+
+    def test_force_new_returns_new_id_without_duplicate_error(self) -> None:
+        record = RFQExtraction(rfq_number="RFQ-FORCE-NEW", quantity=1, currency="USD")
+        with (
+            patch("src.api.main.parse_rfq_pdf", return_value=record),
+            patch("src.api.main._save_upload", return_value=Path("tests/fixtures/rfq_sample.pdf")),
+            patch("src.api.main.insert_rfq", side_effect=AssertionError("should not be used")),
+            patch("src.api.main.insert_rfq_new_id", return_value=99) as insert_new,
+        ):
+            response = TestClient(app).post(
+                "/rfq/parse",
+                data={"force_new": "true"},
+                files={"file": ("rfq_sample.pdf", b"%PDF-1.4 smoke", "application/pdf")},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], 99)
+        insert_new.assert_called_once()
 
 
 if __name__ == "__main__":
